@@ -1595,6 +1595,19 @@ function App() {
         </button>
       </div>
 
+      <div className="tally-legend" aria-label="Attendance history legend">
+        <span className="tally-legend-title">Attendance history:</span>
+        <span className="tally-legend-item">
+          <span className="tally-mark tally-present" /> Present
+        </span>
+        <span className="tally-legend-item">
+          <span className="tally-mark tally-absent" /> Absent
+        </span>
+        <span className="tally-legend-item">
+          <span className="tally-mark tally-pending" /> Pending
+        </span>
+      </div>
+
       {activeTab === 'current' ? (
         <header className="header">
           <h1>Office Futsal</h1>
