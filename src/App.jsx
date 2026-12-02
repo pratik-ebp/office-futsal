@@ -1605,9 +1605,11 @@ function App() {
           </p>
           {matchStatus === 'counting' && (
             <p className="count-pill" aria-live="polite">
+              <strong>{allPendingPlayers.length}</strong> pending
+              <span className="count-pill-sep">·</span>
               <strong>{allConfirmedPlayers.length}</strong> in
               <span className="count-pill-sep">·</span>
-              <strong>{allPendingPlayers.length}</strong> pending
+              <strong>{allOutPlayers.length}</strong> out
             </p>
           )}
           {isAdmin && (
