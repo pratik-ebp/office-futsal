@@ -1603,6 +1603,13 @@ function App() {
               ? `Who's in for ${matchInfo.day}, ${matchInfo.date}?`
               : "Who's in?"}
           </p>
+          {matchStatus === 'counting' && (
+            <p className="count-pill" aria-live="polite">
+              <strong>{allConfirmedPlayers.length}</strong> in
+              <span className="count-pill-sep">·</span>
+              <strong>{allPendingPlayers.length}</strong> pending
+            </p>
+          )}
           {isAdmin && (
             <form className="match-info-form" onSubmit={saveMatchInfo}>
               <input

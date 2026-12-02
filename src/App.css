@@ -1141,3 +1141,24 @@
   width: 3px;
   height: 14px;
 }
+
+.count-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding: 4px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--code-bg);
+  color: var(--text-h);
+  font-size: 14px;
+}
+
+.count-pill strong {
+  font-size: 16px;
+}
+
+.count-pill-sep {
+  color: var(--text);
+}
