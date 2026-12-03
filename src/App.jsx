@@ -847,6 +847,58 @@ function App() {
     await setDoc(doc(db, ATTENDANCE_COLLECTION, ATTENDANCE_DOC_ID), update, { merge: true })
   }
 
+  // Undo for the bulk add: drops each player's most recent mark of this
+  // color (players with none of that color are left alone).
+  async function undoColumnTally(bucket, columnPlayers) {
+    if (!isAdmin || columnPlayers.length === 0) return
+    const update = {}
+    for (const p of columnPlayers) {
+      const list = tallyEntries(attendanceTally[p.id])
+      let idx = -1
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i].b === bucket) {
+          idx = i
+          break
+        }
+      }
+      if (idx === -1) continue
+      list.splice(idx, 1)
+      update[p.id] = {
+        entries: list,
+        present: deleteField(),
+        absent: deleteField(),
+        pending: deleteField(),
+      }
+    }
+    if (Object.keys(update).length === 0) return
+    await setDoc(doc(db, ATTENDANCE_COLLECTION, ATTENDANCE_DOC_ID), update, { merge: true })
+  }
+
+  function renderTallyActions(bucket, label, columnPlayers) {
+    if (!isAdmin || activeTab !== 'current') return null
+    return (
+      <div className="tally-actions">
+        <button
+          type="button"
+          className="tally-action"
+          onClick={() => bumpColumnTally(bucket, columnPlayers)}
+          title={`Add one ${label} mark to every player in this column`}
+        >
+          <span className={`tally-mark tally-${bucket}`} aria-hidden="true" />
+          Add {label} mark to all
+        </button>
+        <button
+          type="button"
+          className="tally-action tally-action-undo"
+          onClick={() => undoColumnTally(bucket, columnPlayers)}
+          title={`Remove the latest ${label} mark from every player in this column`}
+        >
+          Undo last {label} mark
+        </button>
+      </div>
+    )
+  }
+
   async function submitLogin(e) {
     e.preventDefault()
     try {
@@ -1878,23 +1930,17 @@ function App() {
               {isAdmin && activeTab === 'current' && (
                 <span className="column-actions">
                   <button type="button" className="link-btn" onClick={nudgeAllPending}>
-                    Nudge all
+                    Remind everyone to respond
                   </button>
                   {Object.keys(nudges).length > 0 && (
                     <button type="button" className="link-btn" onClick={clearAllNudges}>
-                      Clear nudges
+                      Clear reminders
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="link-btn"
-                    onClick={() => bumpColumnTally('pending', allPendingPlayers)}
-                  >
-                    +1 tally, whole column
-                  </button>
                 </span>
               )}
             </h2>
+            {renderTallyActions('pending', 'Pending', allPendingPlayers)}
             <ul className="player-list">
               {pendingPlayers.length === 0 ? (
                 <li className="column-empty">Everyone has responded.</li>
@@ -1907,14 +1953,8 @@ function App() {
           <section className="column">
             <h2 className="column-title in">
               In <span className="count">{inPlayers.length}</span>
-              {isAdmin && activeTab === 'current' && (
-                <span className="column-actions">
-                  <button type="button" className="link-btn" onClick={() => bumpColumnTally('present', allInPlayers)}>
-                    +1 tally, whole column
-                  </button>
-                </span>
-              )}
             </h2>
+            {renderTallyActions('present', 'Present', allInPlayers)}
             <ul className="player-list">
               {inPlayers.length === 0 ? (
                 <li className="column-empty">No one yet.</li>
@@ -1927,14 +1967,8 @@ function App() {
           <section className="column">
             <h2 className="column-title out">
               Out <span className="count">{outPlayers.length}</span>
-              {isAdmin && activeTab === 'current' && (
-                <span className="column-actions">
-                  <button type="button" className="link-btn" onClick={() => bumpColumnTally('absent', allOutPlayers)}>
-                    +1 tally, whole column
-                  </button>
-                </span>
-              )}
             </h2>
+            {renderTallyActions('absent', 'Absent', allOutPlayers)}
             <ul className="player-list">
               {outPlayers.length === 0 ? (
                 <li className="column-empty">No one yet.</li>
@@ -1947,18 +1981,8 @@ function App() {
           <section className="column">
             <h2 className="column-title paid">
               Paid <span className="count">{paidPlayers.length}</span>
-              {isAdmin && activeTab === 'current' && (
-                <span className="column-actions">
-                  <button
-                    type="button"
-                    className="link-btn"
-                    onClick={() => bumpColumnTally('present', allPaidPlayers)}
-                  >
-                    +1 tally, whole column
-                  </button>
-                </span>
-              )}
             </h2>
+            {renderTallyActions('present', 'Present', allPaidPlayers)}
             <ul className="player-list">
               {paidPlayers.length === 0 ? (
                 <li className="column-empty">No one yet.</li>

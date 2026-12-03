@@ -950,7 +950,9 @@
 .column-actions {
   margin-left: auto;
   display: flex;
-  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 10px;
   text-transform: none;
   letter-spacing: 0;
 }
@@ -1160,5 +1162,36 @@
 }
 
 .count-pill-sep {
+  color: var(--text);
+}
+
+.tally-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -4px 0 12px;
+}
+
+.tally-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--code-bg);
+  color: var(--text-h);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tally-action:hover {
+  border-color: var(--accent);
+}
+
+.tally-action-undo {
+  background: none;
+  border-style: dashed;
   color: var(--text);
 }
