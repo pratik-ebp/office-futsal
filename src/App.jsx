@@ -6,7 +6,6 @@ import {
   deleteField,
   doc,
   getDoc,
-  increment,
   getDocs,
   onSnapshot,
   serverTimestamp,
@@ -70,6 +69,23 @@ const NUDGES_COLLECTION = 'nudges'
 // by the admin — no automatic tracking, no reset, one permanent doc.
 const ATTENDANCE_COLLECTION = 'attendanceTally'
 const ATTENDANCE_DOC_ID = 'all-time'
+// Per-player tally is an ordered list `entries: [{b, at}]` (b = bucket),
+// appended in the order marks were added. Older docs stored three plain
+// counts {present, absent, pending} with no order; those are read as
+// legacy marks placed first (grouped), so no migration is needed. Any
+// admin edit rewrites the player's tally fully as `entries`.
+const TALLY_BUCKETS = ['present', 'absent', 'pending']
+function tallyEntries(t) {
+  if (!t) return []
+  const out = []
+  for (const b of TALLY_BUCKETS) {
+    for (let i = 0; i < (Number(t[b]) || 0); i++) out.push({ b, at: 0 })
+  }
+  if (Array.isArray(t.entries)) {
+    for (const e of t.entries) if (e && TALLY_BUCKETS.includes(e.b)) out.push(e)
+  }
+  return out
+}
 // Admin now controls resets manually (no more auto-rollover on a computed
 // Thursday date), so every cycle-scoped collection lives under one fixed
 // doc id instead of a date-derived key. "Last played" is a second fixed doc
@@ -767,11 +783,12 @@ function App() {
 
   function startTallyEdit(player) {
     if (!isAdmin) return
-    const t = attendanceTally[player.id] ?? {}
+    const list = tallyEntries(attendanceTally[player.id])
+    const count = (b) => list.filter((e) => e.b === b).length
     setEditingTallyId(player.id)
-    setTallyPresentInput(String(t.present ?? 0))
-    setTallyAbsentInput(String(t.absent ?? 0))
-    setTallyPendingInput(String(t.pending ?? 0))
+    setTallyPresentInput(String(count('present')))
+    setTallyAbsentInput(String(count('absent')))
+    setTallyPendingInput(String(count('pending')))
   }
 
   function cancelTallyEdit() {
@@ -781,13 +798,32 @@ function App() {
   async function saveTallyEdit(player) {
     if (!isAdmin) return
     const clamp = (v) => Math.max(0, parseInt(v, 10) || 0)
+    const want = {
+      present: clamp(tallyPresentInput),
+      absent: clamp(tallyAbsentInput),
+      pending: clamp(tallyPendingInput),
+    }
+    // Keep existing order. Lowering a count drops that color's most recent
+    // marks; raising it appends new marks at the end.
+    const list = tallyEntries(attendanceTally[player.id])
+    for (const b of TALLY_BUCKETS) {
+      let have = list.filter((e) => e.b === b).length
+      for (let i = list.length - 1; i >= 0 && have > want[b]; i--) {
+        if (list[i].b === b) {
+          list.splice(i, 1)
+          have--
+        }
+      }
+      for (; have < want[b]; have++) list.push({ b, at: Date.now() })
+    }
     await setDoc(
       doc(db, ATTENDANCE_COLLECTION, ATTENDANCE_DOC_ID),
       {
         [player.id]: {
-          present: clamp(tallyPresentInput),
-          absent: clamp(tallyAbsentInput),
-          pending: clamp(tallyPendingInput),
+          entries: list,
+          present: deleteField(),
+          absent: deleteField(),
+          pending: deleteField(),
         },
       },
       { merge: true },
@@ -801,14 +837,12 @@ function App() {
   // all/clear all does).
   async function bumpColumnTally(bucket, columnPlayers) {
     if (!isAdmin || columnPlayers.length === 0) return
-    // A dotted string key ("id.bucket") is NOT parsed as a nested path by
-    // setDoc(..., {merge:true}) — it silently writes one literal field
-    // named "id.bucket" instead, which is why this didn't work before.
-    // A real nested object per player merges correctly and increment()
-    // still resolves inside it, verified against production Firestore.
+    // Appends one ordered entry per player. A real nested object (not a
+    // dotted "id.entries" key, which setDoc merge writes as one literal
+    // field) merges correctly, and arrayUnion appends atomically.
     const update = {}
     for (const p of columnPlayers) {
-      update[p.id] = { [bucket]: increment(1) }
+      update[p.id] = { entries: arrayUnion({ b: bucket, at: Date.now() }) }
     }
     await setDoc(doc(db, ATTENDANCE_COLLECTION, ATTENDANCE_DOC_ID), update, { merge: true })
   }
@@ -1235,29 +1269,27 @@ function App() {
       )
     }
 
-    const t = attendanceTally[p.id]
-    const present = t?.present ?? 0
-    const absent = t?.absent ?? 0
-    const pending = t?.pending ?? 0
-    // Tally marks, not a proportional bar or numbers — color alone tells
-    // present (green) from absent (red) from pending (blue). Always
-    // visible, even at 0/0/0, so the label and (for admin) the edit
-    // control are always there.
-    const marks = (count, cls) =>
-      count > 0 && (
-        <span className="tally-group">
-          {Array.from({ length: count }, (_, i) => (
-            <span key={i} className={`tally-mark ${cls}`} />
-          ))}
-        </span>
-      )
+    // Tally marks in the order they were added — color alone tells
+    // present (green) from absent (red) from pending (blue). Consecutive
+    // marks of one color are visually grouped. Always visible, even when
+    // empty, so the label and (for admin) the edit control are always there.
+    const runs = []
+    for (const e of tallyEntries(attendanceTally[p.id])) {
+      const last = runs[runs.length - 1]
+      if (last && last.b === e.b) last.n++
+      else runs.push({ b: e.b, n: 1 })
+    }
     return (
       <div className="tally-row">
         <span className="tally-label">Attendance history</span>
         <div className="tally-marks">
-          {marks(present, 'tally-present')}
-          {marks(absent, 'tally-absent')}
-          {marks(pending, 'tally-pending')}
+          {runs.map((r, ri) => (
+            <span key={ri} className="tally-group">
+              {Array.from({ length: r.n }, (_, i) => (
+                <span key={i} className={`tally-mark tally-${r.b}`} />
+              ))}
+            </span>
+          ))}
         </div>
         {isAdmin && (
           <button type="button" className="link-btn tally-edit-btn" onClick={() => startTallyEdit(p)}>
