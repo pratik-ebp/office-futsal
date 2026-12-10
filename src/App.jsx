@@ -1058,7 +1058,7 @@ function App() {
     return (
       <details className="unpaid-panel">
         <summary>
-          Unpaid players, admin only <span className="count">{total}</span>
+          Unpaid <span className="count">{total}</span>
         </summary>
         <p className="unpaid-hint">
           Players who were In but hadn't paid when a reset happened, grouped by match date. Follow up with them

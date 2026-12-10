@@ -39,7 +39,7 @@
 
 .login-form {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: center;
   align-items: center;
   gap: 6px;
@@ -1265,4 +1265,14 @@
   font: inherit;
   font-size: 12px;
   margin-right: 6px;
+}
+
+.login-form input {
+  min-width: 0;
+}
+
+@media (max-width: 560px) {
+  .login-form {
+    flex-wrap: wrap;
+  }
 }
