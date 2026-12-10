@@ -1196,11 +1196,22 @@
   color: var(--text);
 }
 
+.unpaid-anchor {
+  position: relative;
+  height: 0;
+  z-index: 5;
+}
+
+/* Sits at the right edge, level with the page header, instead of pushing the
+   header down. Falls back to normal flow on narrow screens. */
 .unpaid-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
   width: fit-content;
-  max-width: 100%;
-  min-width: 220px;
-  margin: 0 0 16px auto;
+  max-width: 320px;
+  min-width: 160px;
+  margin: 0;
   padding: 8px 14px;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -1274,5 +1285,17 @@
 @media (max-width: 560px) {
   .login-form {
     flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 900px) {
+  .unpaid-anchor {
+    height: auto;
+  }
+
+  .unpaid-panel {
+    position: static;
+    max-width: 100%;
+    margin: 0 0 16px auto;
   }
 }

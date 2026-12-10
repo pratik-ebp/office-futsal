@@ -1813,7 +1813,7 @@ function App() {
         </button>
       </div>
 
-      {renderUnpaidPanel()}
+      <div className="unpaid-anchor">{renderUnpaidPanel()}</div>
 
       {activeTab === 'current' ? (
         <header className="header">
