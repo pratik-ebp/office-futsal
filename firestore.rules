@@ -45,5 +45,10 @@ service cloud.firestore {
     match /lastPlayedRoster/{cycleId} { allow read: if true; allow write: if isAdmin(); }
     match /removedPlayers/{playerId}  { allow read: if true; allow write: if isAdmin(); }
     match /attendanceTally/{docId}    { allow read: if true; allow write: if isAdmin(); }
+
+    // Players who were In but unpaid at reset time. Admin only, read and write.
+    match /unpaidLog/{dateKey} {
+      allow read, write: if isAdmin();
+    }
   }
 }

@@ -92,6 +92,15 @@ function tallyEntries(t) {
 // id in those same collections — an admin reset copies "current" into it
 // before clearing "current", so the two tabs are just two doc ids and never
 // touch each other outside that one archive step.
+// Admin-only record of players who were In but never paid when a cycle was
+// reset: one doc per match date ("YYYY-MM-DD"), {isoDate, players: {id: name}}.
+// Rules make this collection unreadable to everyone but the admin.
+const UNPAID_COLLECTION = 'unpaidLog'
+function todayISO() {
+  const d = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
 const CURRENT_DOC_ID = 'current'
 const LAST_PLAYED_DOC_ID = 'lastPlayed'
 const STATUS_LABELS = {
@@ -276,6 +285,8 @@ function App() {
   const [costSaving, setCostSaving] = useState(false)
   const [imageExpanded, setImageExpanded] = useState(false)
   const [showResetConfirm, setShowResetConfirm] = useState(false)
+  const [unpaidLog, setUnpaidLog] = useState({})
+  const [unpaidNewDate, setUnpaidNewDate] = useState('')
 
   // UI flag only — derived from the real Firebase Auth session. Firestore
   // rules are what actually block non-admin writes.
@@ -333,6 +344,21 @@ function App() {
       setIsAdmin(!!user && user.email?.toLowerCase() === ADMIN_EMAIL)
     })
   }, [])
+
+  // Only the admin may read the unpaid log (enforced by rules); don't even
+  // subscribe for anyone else.
+  useEffect(() => {
+    if (!isAdmin) return undefined
+    const unsubscribe = onSnapshot(collection(db, UNPAID_COLLECTION), (snap) => {
+      const next = {}
+      for (const d of snap.docs) next[d.id] = d.data().players ?? {}
+      setUnpaidLog(next)
+    })
+    return () => {
+      unsubscribe()
+      setUnpaidLog({})
+    }
+  }, [isAdmin])
 
   useEffect(() => {
     ensureSeeded().then(backfillLastMovedAt)
@@ -944,6 +970,17 @@ function App() {
   // Current — so Last Played always reflects the state right before the
   // most recent reset, independent of anything done to it afterwards.
   async function confirmReset() {
+    // Record In-but-never-paid players for the admin before anything is
+    // cleared. If this write fails the reset stops, so nothing is lost.
+    const unpaid = players.filter((p) => responses[p.id] === 'yes' && !paid[p.id])
+    if (isAdmin && unpaid.length > 0) {
+      const key = matchInfo?.isoDate || todayISO()
+      await setDoc(
+        doc(db, UNPAID_COLLECTION, key),
+        { isoDate: key, players: Object.fromEntries(unpaid.map((p) => [p.id, p.name])) },
+        { merge: true },
+      )
+    }
     await Promise.all([
       setDoc(doc(db, RESPONSES_COLLECTION, LAST_PLAYED_DOC_ID), responses),
       setDoc(doc(db, PAID_COLLECTION, LAST_PLAYED_DOC_ID), paid),
@@ -964,6 +1001,103 @@ function App() {
     await deleteDoc(doc(db, NUDGES_COLLECTION, responsesDocId))
     setExpandedIds(new Set())
     setShowResetConfirm(false)
+  }
+
+  async function addUnpaid(dateKey, playerId) {
+    if (!isAdmin || !dateKey || !playerId) return
+    const player = players.find((p) => p.id === playerId)
+    if (!player) return
+    await setDoc(
+      doc(db, UNPAID_COLLECTION, dateKey),
+      { isoDate: dateKey, players: { [playerId]: player.name } },
+      { merge: true },
+    )
+  }
+
+  async function removeUnpaid(dateKey, playerId) {
+    if (!isAdmin) return
+    if (Object.keys(unpaidLog[dateKey] ?? {}).length <= 1) {
+      await deleteDoc(doc(db, UNPAID_COLLECTION, dateKey))
+      return
+    }
+    await setDoc(
+      doc(db, UNPAID_COLLECTION, dateKey),
+      { players: { [playerId]: deleteField() } },
+      { merge: true },
+    )
+  }
+
+  function renderUnpaidPanel() {
+    if (!isAdmin) return null
+    const dateKeys = Object.keys(unpaidLog).sort().reverse()
+    const total = dateKeys.reduce((n, k) => n + Object.keys(unpaidLog[k]).length, 0)
+    const labelFor = (key) => {
+      const { day, date } = formatDayAndDate(key)
+      return `${day}, ${date}`
+    }
+    const addSelect = (dateKey) => {
+      const inGroup = unpaidLog[dateKey] ?? {}
+      return (
+        <select
+          className="unpaid-add"
+          value=""
+          aria-label="Add a player"
+          onChange={(e) => addUnpaid(dateKey, e.target.value)}
+        >
+          <option value="">+ Add player…</option>
+          {players
+            .filter((p) => !inGroup[p.id])
+            .map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+        </select>
+      )
+    }
+    return (
+      <details className="unpaid-panel">
+        <summary>
+          Unpaid players, admin only <span className="count">{total}</span>
+        </summary>
+        <p className="unpaid-hint">
+          Players who were In but hadn't paid when a reset happened, grouped by match date. Follow up with them
+          personally.
+        </p>
+        {dateKeys.length === 0 && <p className="unpaid-empty">Nobody is on the list.</p>}
+        {dateKeys.map((key) => {
+          const entries = Object.entries(unpaidLog[key]).sort((a, b) => String(a[1]).localeCompare(String(b[1])))
+          return (
+            <div className="unpaid-group" key={key}>
+              <h3>
+                {labelFor(key)} <span className="count">{entries.length}</span>
+              </h3>
+              <ul>
+                {entries.map(([id, name]) => (
+                  <li key={id}>
+                    <span>{name}</span>
+                    <button type="button" className="link-btn" onClick={() => removeUnpaid(key, id)}>
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {addSelect(key)}
+            </div>
+          )
+        })}
+        <div className="unpaid-group unpaid-new">
+          <h3>Add to another date</h3>
+          <input
+            type="date"
+            value={unpaidNewDate}
+            onChange={(e) => setUnpaidNewDate(e.target.value)}
+            aria-label="Match date"
+          />
+          {unpaidNewDate && addSelect(unpaidNewDate)}
+        </div>
+      </details>
+    )
   }
 
   async function setStatus(status) {
@@ -1678,6 +1812,8 @@ function App() {
           Last played
         </button>
       </div>
+
+      {renderUnpaidPanel()}
 
       {activeTab === 'current' ? (
         <header className="header">
