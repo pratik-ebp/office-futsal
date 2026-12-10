@@ -1197,7 +1197,10 @@
 }
 
 .unpaid-panel {
-  margin: 0 0 16px;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 220px;
+  margin: 0 0 16px auto;
   padding: 8px 14px;
   border: 1px solid var(--border);
   border-radius: 10px;
