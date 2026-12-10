@@ -96,6 +96,7 @@ function tallyEntries(t) {
 // reset: one doc per match date ("YYYY-MM-DD"), {isoDate, players: {id: name}}.
 // Rules make this collection unreadable to everyone but the admin.
 const UNPAID_COLLECTION = 'unpaidLog'
+const RESET_UNDO_MS = 10 * 60 * 1000
 function todayISO() {
   const d = new Date()
   const pad = (n) => String(n).padStart(2, '0')
@@ -287,6 +288,9 @@ function App() {
   const [showResetConfirm, setShowResetConfirm] = useState(false)
   const [unpaidLog, setUnpaidLog] = useState({})
   const [unpaidNewDate, setUnpaidNewDate] = useState('')
+  // In-memory snapshot of the week a reset just cleared, so the admin can
+  // undo a mistaken reset for a few minutes. Lost on page refresh.
+  const [resetUndo, setResetUndo] = useState(null)
 
   // UI flag only — derived from the real Firebase Auth session. Firestore
   // rules are what actually block non-admin writes.
@@ -351,7 +355,14 @@ function App() {
     if (!isAdmin) return undefined
     const unsubscribe = onSnapshot(collection(db, UNPAID_COLLECTION), (snap) => {
       const next = {}
-      for (const d of snap.docs) next[d.id] = d.data().players ?? {}
+      for (const d of snap.docs) {
+        const data = d.data()
+        next[d.id] = {
+          players: data.players ?? {},
+          settled: data.settled ?? {},
+          amount: typeof data.amount === 'number' ? data.amount : null,
+        }
+      }
       setUnpaidLog(next)
     })
     return () => {
@@ -359,6 +370,14 @@ function App() {
       setUnpaidLog({})
     }
   }, [isAdmin])
+
+  // The undo offer lapses after 10 minutes.
+  useEffect(() => {
+    if (!resetUndo) return undefined
+    const left = RESET_UNDO_MS - (Date.now() - resetUndo.at)
+    const t = setTimeout(() => setResetUndo(null), Math.max(left, 0))
+    return () => clearTimeout(t)
+  }, [resetUndo])
 
   useEffect(() => {
     ensureSeeded().then(backfillLastMovedAt)
@@ -970,17 +989,44 @@ function App() {
   // Current — so Last Played always reflects the state right before the
   // most recent reset, independent of anything done to it afterwards.
   async function confirmReset() {
+    // Snapshot everything this reset will clear or overwrite, for Undo.
+    const undo = {
+      at: Date.now(),
+      responses,
+      paid,
+      movements,
+      nudges,
+      last: {
+        roster: lastPlayedRoster,
+        responses: lastPlayedResponses,
+        paid: lastPlayedPaid,
+        cost: lastPlayedCost,
+        matchInfo: lastPlayedMatchInfo,
+        status: lastPlayedStatus,
+      },
+      unpaidKey: null,
+      unpaidAddedIds: [],
+    }
     // Record In-but-never-paid players for the admin before anything is
     // cleared. If this write fails the reset stops, so nothing is lost.
     const unpaid = players.filter((p) => responses[p.id] === 'yes' && !paid[p.id])
     // A cancelled match means nobody owes anything, so skip the record.
     if (isAdmin && matchStatus !== 'cancelled' && unpaid.length > 0) {
       const key = matchInfo?.isoDate || todayISO()
-      await setDoc(
-        doc(db, UNPAID_COLLECTION, key),
-        { isoDate: key, players: Object.fromEntries(unpaid.map((p) => [p.id, p.name])) },
-        { merge: true },
-      )
+      const existing = unpaidLog[key]
+      const data = {
+        isoDate: key,
+        players: Object.fromEntries(unpaid.map((p) => [p.id, p.name])),
+      }
+      // Per-player amount from the cost breakdown; never overwrite one the
+      // admin already set for this date.
+      if (existing?.amount == null && cost?.totalCost > 0 && cost?.playerCount > 0) {
+        data.amount = Math.round((cost.totalCost / cost.playerCount) * 100) / 100
+      }
+      await setDoc(doc(db, UNPAID_COLLECTION, key), data, { merge: true })
+      undo.unpaidKey = key
+      undo.unpaidAddedIds = unpaid.filter((p) => !existing?.players?.[p.id]).map((p) => p.id)
+      undo.unpaidCreated = !existing
     }
     await Promise.all([
       setDoc(doc(db, RESPONSES_COLLECTION, LAST_PLAYED_DOC_ID), responses),
@@ -1002,6 +1048,50 @@ function App() {
     await deleteDoc(doc(db, NUDGES_COLLECTION, responsesDocId))
     setExpandedIds(new Set())
     setShowResetConfirm(false)
+    if (isAdmin) setResetUndo(undo)
+  }
+
+  // Put back what the last reset cleared. Anything players did since the
+  // reset on the new week's board is replaced.
+  async function undoReset() {
+    if (!isAdmin || !resetUndo) return
+    const u = resetUndo
+    const keep = (coll, docId, data) =>
+      data && Object.keys(data).length > 0
+        ? setDoc(doc(db, coll, docId), data)
+        : deleteDoc(doc(db, coll, docId))
+    const keepOrDelete = (coll, docId, data) =>
+      data ? setDoc(doc(db, coll, docId), data) : deleteDoc(doc(db, coll, docId))
+    await Promise.all([
+      keep(RESPONSES_COLLECTION, CURRENT_DOC_ID, u.responses),
+      keep(PAID_COLLECTION, CURRENT_DOC_ID, u.paid),
+      keep(MOVEMENTS_COLLECTION, CURRENT_DOC_ID, u.movements),
+      keep(NUDGES_COLLECTION, CURRENT_DOC_ID, u.nudges),
+      keep(RESPONSES_COLLECTION, LAST_PLAYED_DOC_ID, u.last.responses),
+      keep(PAID_COLLECTION, LAST_PLAYED_DOC_ID, u.last.paid),
+      u.last.roster.length > 0
+        ? setDoc(doc(db, LAST_PLAYED_ROSTER_COLLECTION, LAST_PLAYED_DOC_ID), { players: u.last.roster })
+        : deleteDoc(doc(db, LAST_PLAYED_ROSTER_COLLECTION, LAST_PLAYED_DOC_ID)),
+      keepOrDelete(COSTS_COLLECTION, LAST_PLAYED_DOC_ID, u.last.cost),
+      keepOrDelete(MATCH_COLLECTION, LAST_PLAYED_DOC_ID, u.last.matchInfo),
+      keepOrDelete(
+        STATUS_COLLECTION,
+        LAST_PLAYED_DOC_ID,
+        u.last.status ? { status: u.last.status } : null,
+      ),
+    ])
+    if (u.unpaidKey) {
+      if (u.unpaidCreated) {
+        await deleteDoc(doc(db, UNPAID_COLLECTION, u.unpaidKey))
+      } else if (u.unpaidAddedIds.length > 0) {
+        await setDoc(
+          doc(db, UNPAID_COLLECTION, u.unpaidKey),
+          { players: Object.fromEntries(u.unpaidAddedIds.map((id) => [id, deleteField()])) },
+          { merge: true },
+        )
+      }
+    }
+    setResetUndo(null)
   }
 
   async function addUnpaid(dateKey, playerId) {
@@ -1015,9 +1105,12 @@ function App() {
     )
   }
 
+  // Drop a doc once it has neither owing nor settled players left.
   async function removeUnpaid(dateKey, playerId) {
     if (!isAdmin) return
-    if (Object.keys(unpaidLog[dateKey] ?? {}).length <= 1) {
+    const g = unpaidLog[dateKey]
+    const othersOwing = Object.keys(g?.players ?? {}).filter((id) => id !== playerId).length
+    if (othersOwing === 0 && Object.keys(g?.settled ?? {}).length === 0) {
       await deleteDoc(doc(db, UNPAID_COLLECTION, dateKey))
       return
     }
@@ -1028,16 +1121,67 @@ function App() {
     )
   }
 
+  // They paid you personally: move them from owing to settled, with the date.
+  async function settleUnpaid(dateKey, playerId, name) {
+    if (!isAdmin) return
+    await setDoc(
+      doc(db, UNPAID_COLLECTION, dateKey),
+      {
+        players: { [playerId]: deleteField() },
+        settled: { [playerId]: { name, at: Date.now() } },
+      },
+      { merge: true },
+    )
+  }
+
+  async function unsettleUnpaid(dateKey, playerId, name) {
+    if (!isAdmin) return
+    await setDoc(
+      doc(db, UNPAID_COLLECTION, dateKey),
+      {
+        players: { [playerId]: name },
+        settled: { [playerId]: deleteField() },
+      },
+      { merge: true },
+    )
+  }
+
+  async function saveUnpaidAmount(dateKey, raw) {
+    if (!isAdmin) return
+    const n = parseFloat(raw)
+    const current = unpaidLog[dateKey]?.amount ?? null
+    if (raw === '' || !(n >= 0)) {
+      if (current !== null) {
+        await setDoc(doc(db, UNPAID_COLLECTION, dateKey), { amount: deleteField() }, { merge: true })
+      }
+      return
+    }
+    if (n === current) return
+    await setDoc(doc(db, UNPAID_COLLECTION, dateKey), { isoDate: dateKey, amount: n }, { merge: true })
+  }
+
   function renderUnpaidPanel() {
     if (!isAdmin) return null
+    const fmt = (n) => `Rs. ${n.toLocaleString('en-US', { maximumFractionDigits: 2 })}`
     const dateKeys = Object.keys(unpaidLog).sort().reverse()
-    const total = dateKeys.reduce((n, k) => n + Object.keys(unpaidLog[k]).length, 0)
+    const total = dateKeys.reduce((n, k) => n + Object.keys(unpaidLog[k].players).length, 0)
+    let owed = 0
+    let unpriced = 0
+    for (const k of dateKeys) {
+      const g = unpaidLog[k]
+      const count = Object.keys(g.players).length
+      if (g.amount != null) owed += g.amount * count
+      else unpriced += count
+    }
     const labelFor = (key) => {
       const { day, date } = formatDayAndDate(key)
       return `${day}, ${date}`
     }
+    const paidOn = (ms) =>
+      new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
     const addSelect = (dateKey) => {
-      const inGroup = unpaidLog[dateKey] ?? {}
+      const inGroup = unpaidLog[dateKey]?.players ?? {}
+      const settled = unpaidLog[dateKey]?.settled ?? {}
       return (
         <select
           className="unpaid-add"
@@ -1047,7 +1191,7 @@ function App() {
         >
           <option value="">+ Add player…</option>
           {players
-            .filter((p) => !inGroup[p.id])
+            .filter((p) => !inGroup[p.id] && !settled[p.id])
             .map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -1060,29 +1204,77 @@ function App() {
       <details className="unpaid-panel">
         <summary>
           Unpaid <span className="count">{total}</span>
+          {owed > 0 && <span className="unpaid-owed">{fmt(owed)} owed</span>}
         </summary>
         <p className="unpaid-hint">
           Players who were In but hadn't paid when a reset happened, grouped by match date. Follow up with them
-          personally.
+          personally, then mark them paid.
         </p>
+        {unpriced > 0 && (
+          <p className="unpaid-hint">
+            {unpriced} player{unpriced === 1 ? '' : 's'} on dates with no amount set, not counted in the total.
+          </p>
+        )}
         {dateKeys.length === 0 && <p className="unpaid-empty">Nobody is on the list.</p>}
         {dateKeys.map((key) => {
-          const entries = Object.entries(unpaidLog[key]).sort((a, b) => String(a[1]).localeCompare(String(b[1])))
+          const g = unpaidLog[key]
+          const entries = Object.entries(g.players).sort((a, b) => String(a[1]).localeCompare(String(b[1])))
+          const settledEntries = Object.entries(g.settled).sort((a, b) => (b[1]?.at ?? 0) - (a[1]?.at ?? 0))
           return (
             <div className="unpaid-group" key={key}>
               <h3>
                 {labelFor(key)} <span className="count">{entries.length}</span>
               </h3>
+              <label className="unpaid-amount">
+                Rs. per player
+                <input
+                  key={`${key}-${g.amount ?? ''}`}
+                  type="number"
+                  min="0"
+                  step="any"
+                  defaultValue={g.amount ?? ''}
+                  onBlur={(e) => saveUnpaidAmount(key, e.target.value)}
+                />
+                {g.amount != null && entries.length > 0 && (
+                  <span className="unpaid-subtotal">= {fmt(g.amount * entries.length)}</span>
+                )}
+              </label>
               <ul>
                 {entries.map(([id, name]) => (
                   <li key={id}>
-                    <span>{name}</span>
-                    <button type="button" className="link-btn" onClick={() => removeUnpaid(key, id)}>
-                      Remove
-                    </button>
+                    <span>
+                      {name}
+                      {g.amount != null && <span className="unpaid-price"> · {fmt(g.amount)}</span>}
+                    </span>
+                    <span className="unpaid-row-actions">
+                      <button type="button" className="link-btn" onClick={() => settleUnpaid(key, id, name)}>
+                        Mark paid
+                      </button>
+                      <button type="button" className="link-btn unpaid-remove" onClick={() => removeUnpaid(key, id)}>
+                        Remove
+                      </button>
+                    </span>
                   </li>
                 ))}
               </ul>
+              {settledEntries.length > 0 && (
+                <ul className="unpaid-settled">
+                  {settledEntries.map(([id, info]) => (
+                    <li key={id}>
+                      <span>
+                        {info?.name ?? id} · paid {info?.at ? paidOn(info.at) : ''}
+                      </span>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => unsettleUnpaid(key, id, info?.name ?? id)}
+                      >
+                        Undo
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
               {addSelect(key)}
             </div>
           )
@@ -1815,6 +2007,18 @@ function App() {
       </div>
 
       <div className="unpaid-anchor">{renderUnpaidPanel()}</div>
+
+      {isAdmin && resetUndo && (
+        <div className="undo-banner" role="status">
+          <span>Week reset.</span>
+          <button type="button" onClick={undoReset}>
+            Undo reset
+          </button>
+          <button type="button" className="link-btn" onClick={() => setResetUndo(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {activeTab === 'current' ? (
         <header className="header">
