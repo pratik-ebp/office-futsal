@@ -973,7 +973,8 @@ function App() {
     // Record In-but-never-paid players for the admin before anything is
     // cleared. If this write fails the reset stops, so nothing is lost.
     const unpaid = players.filter((p) => responses[p.id] === 'yes' && !paid[p.id])
-    if (isAdmin && unpaid.length > 0) {
+    // A cancelled match means nobody owes anything, so skip the record.
+    if (isAdmin && matchStatus !== 'cancelled' && unpaid.length > 0) {
       const key = matchInfo?.isoDate || todayISO()
       await setDoc(
         doc(db, UNPAID_COLLECTION, key),
