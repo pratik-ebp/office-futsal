@@ -1649,7 +1649,7 @@ function App() {
     }
 
     // Tally marks in the order they were added — color alone tells
-    // present (green) from absent (red) from pending (blue). Consecutive
+    // present (green) from absent (red) from did-not-respond (amber). Consecutive
     // marks of one color are visually grouped. Always visible, even when
     // empty, so the label and (for admin) the edit control are always there.
     const runs = []
