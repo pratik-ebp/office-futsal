@@ -930,7 +930,7 @@ function App() {
           title={`Add one ${label} mark to every player in this column`}
         >
           <span className={`tally-mark tally-${bucket}`} aria-hidden="true" />
-          Add {label} mark to all
+          Add “{label}” mark to all
         </button>
         <button
           type="button"
@@ -938,7 +938,7 @@ function App() {
           onClick={() => undoColumnTally(bucket, columnPlayers)}
           title={`Remove the latest ${label} mark from every player in this column`}
         >
-          Undo last {label} mark
+          Undo last “{label}” mark
         </button>
       </div>
     )
@@ -1630,7 +1630,7 @@ function App() {
             />
           </label>
           <label>
-            Pending
+            Did not respond
             <input
               type="number"
               min="0"
@@ -2251,7 +2251,7 @@ function App() {
           <span className="tally-mark tally-absent" /> Absent
         </span>
         <span className="tally-legend-item">
-          <span className="tally-mark tally-pending" /> Pending
+          <span className="tally-mark tally-pending" /> Did not respond
         </span>
       </div>
 
@@ -2281,7 +2281,7 @@ function App() {
                 </span>
               )}
             </h2>
-            {renderTallyActions('pending', 'Pending', allPendingPlayers)}
+            {renderTallyActions('pending', 'Did not respond', allPendingPlayers)}
             <ul className="player-list">
               {pendingPlayers.length === 0 ? (
                 <li className="column-empty">Everyone has responded.</li>
