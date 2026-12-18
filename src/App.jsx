@@ -138,8 +138,14 @@ const FOOTBALL_SVG = `
 `.trim()
 const FOOTBALL_DATA_URL = `data:image/svg+xml,${encodeURIComponent(FOOTBALL_SVG)}`
 
+// Money is always rounded UP to a whole rupee (2.01 -> 3) and shown with no
+// decimals. The toFixed guards against float noise like 2.0000000000000004.
+function ceilMoney(n) {
+  return Math.ceil(Number(n.toFixed(6)))
+}
+
 function formatMoney(n) {
-  return `Rs. ${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  return `Rs. ${ceilMoney(n).toLocaleString()}`
 }
 
 // Downscale + re-encode the picked file as JPEG, retrying smaller until it
@@ -1021,7 +1027,7 @@ function App() {
       // Per-player amount from the cost breakdown; never overwrite one the
       // admin already set for this date.
       if (existing?.amount == null && cost?.totalCost > 0 && cost?.playerCount > 0) {
-        data.amount = Math.round((cost.totalCost / cost.playerCount) * 100) / 100
+        data.amount = ceilMoney(cost.totalCost / cost.playerCount)
       }
       await setDoc(doc(db, UNPAID_COLLECTION, key), data, { merge: true })
       undo.unpaidKey = key
@@ -1162,7 +1168,7 @@ function App() {
 
   function renderUnpaidPanel() {
     if (!isAdmin) return null
-    const fmt = (n) => `Rs. ${n.toLocaleString('en-US', { maximumFractionDigits: 2 })}`
+    const fmt = (n) => formatMoney(n)
     const dateKeys = Object.keys(unpaidLog).sort().reverse()
     const total = dateKeys.reduce((n, k) => n + Object.keys(unpaidLog[k].players).length, 0)
     let owed = 0
@@ -2099,7 +2105,7 @@ function App() {
                     ) : (
                       <>
                         {costPaidCount} &times; {formatMoney(displayCost.totalCost / displayCost.playerCount)} ={' '}
-                        {formatMoney((displayCost.totalCost / displayCost.playerCount) * costPaidCount)}
+                        {formatMoney(ceilMoney(displayCost.totalCost / displayCost.playerCount) * costPaidCount)}
                       </>
                     )}
                   </strong>
